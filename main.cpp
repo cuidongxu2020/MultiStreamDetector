@@ -140,7 +140,7 @@ int main(int argc, char **argv) {
 
     auto start = std::chrono::system_clock::now();
     // 启动生产者线程
-    std::vector<std::thread> producers;
+    std::vector<std::thread> producers;//多少个视频就多少个生产者
     for (auto &path: videoPathList) {
         if (isVideo(path)) {
             cv::VideoCapture cap(path.string());
