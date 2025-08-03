@@ -1,10 +1,11 @@
 #include "opencv2/opencv.hpp"
-// #include "yolov8.hpp"
 #include "yolov8_batch.h"
 #include <chrono>
 #include <fstream>
 #include <threads.h>
 #include <tbb/concurrent_queue.h>
+// #include "crow_all.h"
+#include <crow.h>
 namespace fs = ghc::filesystem;
 
 
@@ -73,7 +74,7 @@ void calculate_time(const std::string &info, const std::chrono::system_clock::ti
     }
 }
 
-void videoDetect(const std::string &engine_file_path, const fs::path &video_path,
+void VideoDetect(const std::string &engine_file_path, const fs::path &video_path,
                  const std::vector<std::string> &targetClasses, const std::string &resultDir,
                  int batchSize, int inference_Threads, int writerThreadCount) {
 }
@@ -89,6 +90,7 @@ bool isImage(const fs::path &path) {
     return (suffix == ".jpg" || suffix == ".jpeg" || suffix == ".png");
 }
 
+std::atomic<bool> should_exit{false};
 int main(int argc, char **argv) {
     // const std::string engine_file_path{argv[1]};
     // const fs::path path{argv[2]};
@@ -96,15 +98,67 @@ int main(int argc, char **argv) {
     //     fprintf(stderr, "Usage: %s [engine_path] [image_path/image_dir/video_path]\n", argv[0]);
     //     return -1;
     // }
+
+    // crow::SimpleApp app;
+    // // 定义退出路由
+    // CROW_ROUTE(app, "/exit")
+    // ([](const crow::request& req) {
+    //     auto key = req.url_params.get("key");
+    //     if (key && std::string(key) == "8083") {
+    //         should_exit = true;
+    //         return "Server will exit.";
+    //     }
+    //     return "Invalid key.";
+    // });
+    //
+    // CROW_ROUTE(app, "/helloworld")//没有指定 .methods(...)，默认就是处理 GET 请求
+    // ([] {
+    //     crow::json::wvalue x;
+    //     x["message"] = "Hello, World!";
+    //     return x;
+    // });
+
+    // CROW_ROUTE(app, "/low_price_recommend").methods("POST"_method)([](const crow::request &req) {
+    //     auto x = crow::json::load(req.body); //变量x为具体传进来的参数
+    //     // crow::json::wvalue为返回的json格式数据 通过x[""].s()将对应的参数转成string
+    //     crow::json::wvalue return_ret({}); //返回结果
+    //     if (!x) {
+    //         //参数不全
+    //         return_ret["status_code"] = std::string("0");
+    //         return crow::response(return_ret);
+    //     } else {
+    //         return_ret = myfounction.low_price_recommend( //myfounction为封装的一个类创建的对象
+    //             x["flight_date"].s(),
+    //             x["flight_departure"].s(),
+    //             x["flight_arrival"].s(),
+    //             x["flight_agent"].s(),
+    //             x["flight_retCounts"].s()
+    //         );
+    //         return crow::response(return_ret);
+    //     }
+    // });
+
+    // // 在子线程中运行 Crow，主线程负责监控是否退出
+    // std::thread server_thread([&]() {
+    //     app.port(8083).multithreaded().run();//.multithreaded() - 启用多线程模式，让服务器可以同时处理多个请求
+    // });
+    // // 主线程轮询退出标志
+    // while (!should_exit) {
+    //     std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // }
+    // app.stop();               // 停止 Crow 服务器
+    // server_thread.join();     // 等待线程结束
+
+
     const std::string engine_file_path{"../models/yolov8s.engine"};
     std::vector<fs::path> videoPathList{
-        "../data/1.mp4",
-        "../data/2.mp4",
-        "../data/3.mp4",
-        "../data/4.mp4",
-        "../data/5.mp4",
-        "../data/6.mp4",
-        "../data/7.mp4",
+        // "../data/1.mp4",
+        // "../data/2.mp4",
+        // "../data/3.mp4",
+        // "../data/4.mp4",
+        // "../data/5.mp4",
+        // "../data/6.mp4",
+        // "../data/7.mp4",
         "../data/8.mp4"
     };
     std::vector<std::string> targetClasses = {"person", "car"}; //（）
@@ -123,7 +177,7 @@ int main(int argc, char **argv) {
     tbb::concurrent_bounded_queue<ImageSaveItem> saveQueue;
     std::atomic<bool> writerDone(false);
     std::atomic<bool> done{false};
-    std::atomic<int> frameCounter{1};
+    std::atomic<int> frameCounter{0};
     cv::Size inputSize{640, 640};
     int totalFrames = 0;
 
@@ -140,15 +194,17 @@ int main(int argc, char **argv) {
 
     auto start = std::chrono::system_clock::now();
     // 启动生产者线程
-    std::vector<std::thread> producers;//多少个视频就多少个生产者
+    std::vector<std::thread> producers; //多少个视频就多少个生产者
+    if (videoPathList.empty())
+        return -1; // 如果没有视频路径，直接返回
     for (auto &path: videoPathList) {
         if (isVideo(path)) {
             cv::VideoCapture cap(path.string());
             totalFrames += static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
 
-            std::string videoName = fs::path(path).filename().string();
+            std::string videoName = fs::path(path.string()).filename().string();
             safe_print("有" + std::to_string(totalFrames) + "帧");
-            producers.emplace_back(frameProducer, path, std::ref(queue), std::ref(done), batchSize, videoName);
+            producers.emplace_back(frameProducer, path.string(), std::ref(queue), std::ref(done), batchSize, videoName);
         }
     }
 
@@ -186,35 +242,6 @@ int main(int argc, char **argv) {
     auto end = std::chrono::system_clock::now();
     safe_print("处理完成，总共帧数: " + std::to_string(frameCounter.load()) + " 帧");
     calculate_time("all time cost", start, end);
-
-    // 确保所有窗口都关闭
-    cv::destroyAllWindows();
-    // 添加短暂延时使窗口事件能被处理
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-
-    if (isImage(videoPathList[0])) {
-        auto yolov8 = new YOLOv8(engine_file_path);
-        yolov8->make_pipe(true);
-        for (auto &p: imagePathList) {
-            objs.clear();
-            image = cv::imread(p);
-            image = resizeKeepAspectRatio(image, 640);
-            yolov8->copy_from_Mat(image, size);
-            auto start = std::chrono::system_clock::now();
-            yolov8->infer();
-            auto end = std::chrono::system_clock::now();
-            yolov8->postprocess(objs);
-            res = image.clone();
-            yolov8->draw_objects(res, objs, CLASS_NAMES, COLORS);
-            auto tc = (double) std::chrono::duration_cast<std::chrono::microseconds>(end - start).count() / 1000.;
-            printf("cost %2.4lf ms\n", tc);
-            cv::imshow("result", res);
-            cv::waitKey(0);
-            delete yolov8;
-        }
-    }
-    cv::destroyAllWindows();
 
     return 0;
 }
