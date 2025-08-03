@@ -2,3 +2,4 @@
 *.mp4
 /output
 /cdx.txt
+/ffmpeg-7.0.2-amd64-static

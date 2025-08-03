@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <queue>
 #include <atomic>
+
 #include <tbb/concurrent_queue.h>
 // #include "yolov8.hpp"
 #include "yolov8_batch.h"
@@ -110,7 +111,8 @@ void frameProducer(const std::string &videoPath,
                    tbb::concurrent_bounded_queue<Batch> &queue,
                    std::atomic<bool> &done,
                    int batchSize,
-                   const std::string &mark) {
+                   const std::string &mark,
+                   int JUMP) {
     cv::VideoCapture cap(videoPath, cv::CAP_FFMPEG); // 强制使用FFMPEG后端
     int totalFrames = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
     int pushedFrames = 0;
@@ -132,8 +134,8 @@ void frameProducer(const std::string &videoPath,
             // 打包一个batch
             if (!cap.read(image))
                 break; // 视频读取完毕
-            if (pushedFrames % 3 == 0) {
-                // 每3帧处理一次
+            if (pushedFrames % JUMP == 0) {
+                // 每JUMP帧处理一次
                 batchData.frame.push_back(pushedFrames);
                 batchData.batch.push_back(std::move(resizeKeepAspectRatio(image, 640)));
                 ++i;
@@ -154,6 +156,7 @@ struct ImageSaveItem {
     std::vector<Object> objs;
     cv::Mat image;
     std::string path;
+    int frameID; // 添加帧ID
 };
 
 // 消费者：并发推理并保存结果
@@ -171,13 +174,12 @@ void workerConsumer(int id,
     detector.make_pipe(true);
     detector.createClassFilter(CLASS_NAMES, targetClasses);
 
-    // std::vector<cv::Mat> batch;
     Batch batchData;
 
     cv::Mat image, res;
     std::vector<std::vector<Object> > batchObjs;
     std::vector<Object> objs;
-    int inference_count = 0, n, currentFrameID;
+    int inference_count = 0, n;
     thread_local double total_gpu_time_ms = 0;
     // 用于存储所有帧的检测结果
     std::vector<std::vector<Object> > allFrameObjects;
@@ -217,7 +219,7 @@ void workerConsumer(int id,
                 // 拆出每张图像的结果 压入队列
                 inference_count += n;
                 for (int i = 0; i < n; i++) {
-                    currentFrameID = frameCounter.fetch_add(1);
+                    frameCounter.fetch_add(1);
                     objs = batchObjs[i];
 
                     if (!objs.empty()) {
@@ -226,7 +228,9 @@ void workerConsumer(int id,
                                     std::to_string(batchData.frame[i]))
                                 .append("_Worker").append(std::to_string(id)).append(".jpg");
 
-                        saveQueue.push(std::move(ImageSaveItem{objs, std::move(batchData.batch[i]), frameName}));
+                        saveQueue.push(std::move(ImageSaveItem{
+                            objs, std::move(batchData.batch[i]), frameName, batchData.frame[i]
+                        }));
                         // 记录结果
                         allFrameObjects.push_back(std::move(objs));
                         frameNames.push_back(frameName);
@@ -245,7 +249,8 @@ void workerConsumer(int id,
 
 inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &saveQueue, std::atomic<bool> &writerDone,
                               const std::vector<std::string> &CLASS_NAMES,
-                              const std::vector<std::vector<unsigned int> > &COLORS) {
+                              const std::vector<std::vector<unsigned int> > &COLORS,
+                              std::vector<bool> &hasTarget) {
     ImageSaveItem item;
     while (true) {
         if (!saveQueue.try_pop(item)) {
@@ -253,6 +258,7 @@ inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &save
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
+        hasTarget[item.frameID] = true; // 标记该类别有目标被检测到
         // 先给图片绘制检测结果
         YOLOv8::draw_objects(item.image, item.objs, CLASS_NAMES, COLORS);
         // cv::imwrite(item.path, item.image); //使用更高效的图像格式和压缩参数

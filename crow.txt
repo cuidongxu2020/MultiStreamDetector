@@ -8,3 +8,5 @@ sudo apt install ./Crow-1.2.1-Linux.deb
 curl -X GET http://localhost:8083/helloworld
 
 http://localhost:8083/exit?key=8083 → 程序终止
+
+sudo apt install ffmpeg
