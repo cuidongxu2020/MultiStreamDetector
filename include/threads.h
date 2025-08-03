@@ -12,52 +12,6 @@
 #include "yolov8_batch.h"
 namespace fs = ghc::filesystem;
 
-// 线程安全有界队列
-template<typename T>
-class BoundedQueue {
-public:
-    BoundedQueue(size_t cap) : cap_(cap), stopped_(false) {
-    }
-
-    // Producer 调用：阻塞直到有空位或停止
-    void push(const T &item) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_not_full_.wait(lock, [&] { return queue_.size() < cap_ || stopped_; });
-        if (stopped_) return;
-        queue_.push(item);
-        // 只唤醒一个等待 pop 的消费者线程
-        cv_not_empty_.notify_one();
-    }
-
-    // Consumer 调用：阻塞直到有数据或停止
-    bool pop(T &item) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_not_empty_.wait(lock, [&] { return !queue_.empty() || stopped_; });
-        if (queue_.empty()) return false;
-        item = std::move(queue_.front());
-        queue_.pop();
-        // 只唤醒一个等待 push 的生产者线程
-        cv_not_full_.notify_one();
-        return true;
-    }
-
-    // 通知所有线程停止，并唤醒所有阻塞
-    void stop() { {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopped_ = true;
-        }
-        cv_not_empty_.notify_all();
-        cv_not_full_.notify_all();
-    }
-
-private:
-    std::queue<T> queue_;
-    size_t cap_;
-    bool stopped_;
-    std::mutex mutex_;
-    std::condition_variable cv_not_full_;
-    std::condition_variable cv_not_empty_;
-};
 
 // 添加辅助函数：调整图像大小，保持横纵比，最长边不超过maxSize
 cv::Mat resizeKeepAspectRatio(const cv::Mat &input, const int maxSize = 640) {
@@ -156,8 +110,8 @@ void frameProducer(const std::string &videoPath,
                    tbb::concurrent_bounded_queue<Batch> &queue,
                    std::atomic<bool> &done,
                    int batchSize,
-                   const std::string& mark) {
-    cv::VideoCapture cap(videoPath, cv::CAP_FFMPEG);// 强制使用FFMPEG后端
+                   const std::string &mark) {
+    cv::VideoCapture cap(videoPath, cv::CAP_FFMPEG); // 强制使用FFMPEG后端
     int totalFrames = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
     int pushedFrames = 0;
     cv::Mat image;
@@ -169,24 +123,27 @@ void frameProducer(const std::string &videoPath,
     }
     Batch batchData;
     batchData.mark = mark;
-
-    // std::vector<cv::Mat> batch;
     batchData.batch.reserve(batchSize);
 
     while (true) {
-        // 打包一个batch
         batchData.batch.clear();
-        for (int i = 1; i <= batchSize; ++i) {
+        batchData.frame.clear();
+        for (int i = 1; i <= batchSize;) {
+            // 打包一个batch
             if (!cap.read(image))
                 break; // 视频读取完毕
-            pushedFrames++;
-            batchData.frame.push_back(pushedFrames);
-            batchData.batch.push_back(std::move(resizeKeepAspectRatio(image, 640)));
+            if (pushedFrames % 3 == 0) {
+                // 每3帧处理一次
+                batchData.frame.push_back(pushedFrames);
+                batchData.batch.push_back(std::move(resizeKeepAspectRatio(image, 640)));
+                ++i;
+            }
+            pushedFrames++; // 所有帧都要计数
         }
         if (batchData.batch.empty()) // 如果没有读到任何帧，说明视频已结束
             break;
         batchData.mark = mark;
-        queue.push(std::move(batchData)); // 使用移动语义避免拷贝
+        queue.push(std::move(batchData)); // 使用移动语义， vector 在 move 后已经为空或处于一个临时状态（隐式清空）
     }
     safe_print("生产者线程已完成，入队帧数: " + std::to_string(pushedFrames) + "/" + std::to_string(totalFrames) + " 帧");
     done = true;
@@ -210,7 +167,7 @@ void workerConsumer(int id,
                     const std::vector<std::string> &CLASS_NAMES,
                     const std::vector<std::string> &targetClasses,
                     tbb::concurrent_bounded_queue<ImageSaveItem> &saveQueue) {
-    YOLOv8 detector(enginePath,id);
+    YOLOv8 detector(enginePath, id);
     detector.make_pipe(true);
     detector.createClassFilter(CLASS_NAMES, targetClasses);
 
@@ -241,7 +198,7 @@ void workerConsumer(int id,
                 if (done)
                     break;
             } else {
-                fs::create_directories(imageDir+"/" + batchData.mark);
+                fs::create_directories(imageDir + "/" + batchData.mark);
                 n = static_cast<int>(batchData.batch.size());
                 detector.copy_from_Mat_batch(batchData.batch, size);
                 //
@@ -264,11 +221,12 @@ void workerConsumer(int id,
                     objs = batchObjs[i];
 
                     if (!objs.empty()) {
-                        frameName = imageDir +"/" + batchData.mark;
-                        frameName.append("/").append(batchData.mark).append("_frame").append(std::to_string(batchData.frame[i]))
+                        frameName = imageDir + "/" + batchData.mark;
+                        frameName.append("/").append(batchData.mark).append("_frame").append(
+                                    std::to_string(batchData.frame[i]))
                                 .append("_Worker").append(std::to_string(id)).append(".jpg");
 
-                        saveQueue.push(std::move(ImageSaveItem{objs, std::move(batchData.batch[i]),  frameName}));
+                        saveQueue.push(std::move(ImageSaveItem{objs, std::move(batchData.batch[i]), frameName}));
                         // 记录结果
                         allFrameObjects.push_back(std::move(objs));
                         frameNames.push_back(frameName);
@@ -301,4 +259,52 @@ inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &save
         cv::imwrite(item.path, item.image, {cv::IMWRITE_JPEG_QUALITY, 90}); // 适度降低质量提高写入速度
     }
 }
+
+// 线程安全有界队列
+template<typename T>
+class BoundedQueue {
+public:
+    BoundedQueue(size_t cap) : cap_(cap), stopped_(false) {
+    }
+
+    // Producer 调用：阻塞直到有空位或停止
+    void push(const T &item) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_not_full_.wait(lock, [&] { return queue_.size() < cap_ || stopped_; });
+        if (stopped_) return;
+        queue_.push(item);
+        // 只唤醒一个等待 pop 的消费者线程
+        cv_not_empty_.notify_one();
+    }
+
+    // Consumer 调用：阻塞直到有数据或停止
+    bool pop(T &item) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_not_empty_.wait(lock, [&] { return !queue_.empty() || stopped_; });
+        if (queue_.empty()) return false;
+        item = std::move(queue_.front());
+        queue_.pop();
+        // 只唤醒一个等待 push 的生产者线程
+        cv_not_full_.notify_one();
+        return true;
+    }
+
+    // 通知所有线程停止，并唤醒所有阻塞
+    void stop() { {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopped_ = true;
+        }
+        cv_not_empty_.notify_all();
+        cv_not_full_.notify_all();
+    }
+
+private:
+    std::queue<T> queue_;
+    size_t cap_;
+    bool stopped_;
+    std::mutex mutex_;
+    std::condition_variable cv_not_full_;
+    std::condition_variable cv_not_empty_;
+};
+
 #endif //BOUNDEDQUEUE_H
