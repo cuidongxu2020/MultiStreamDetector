@@ -116,27 +116,8 @@ std::vector<std::pair<int, int> > findTargetIntervals(const std::vector<bool> &h
     return intervals;
 }
 
-std::vector<std::pair<int, int> > mergeCloseIntervals(const std::vector<std::pair<int, int> > &intervals,
-                                                      int max_gap_frames) {
-    std::vector<std::pair<int, int> > merged;
-    if (intervals.empty()) return merged;
 
-    auto current = intervals[0];
-    for (int i = 1; i < intervals.size(); ++i) {
-        const auto &next = intervals[i];
-        if (next.first - current.second <= max_gap_frames) {
-            current.second = next.second; // 间隔太小，合并
-        } else {
-            //current所在区间无法向后融合，保存当前，开始新段
-            merged.push_back(current);
-            current = next;
-        }
-    }
-    merged.push_back(current); // 收尾
-    return merged;
-}
-
-bool generateTimestampsCSV(const std::string& videoPath, const std::string& outputCSV) {
+bool generateTimestampsCSV(const std::string &videoPath, const std::string &outputCSV) {
     if (!std::filesystem::exists(videoPath)) {
         safe_print(PrintMode::ERROR, "输入视频文件不存在:" + videoPath);
         return false;
@@ -158,7 +139,7 @@ bool generateTimestampsCSV(const std::string& videoPath, const std::string& outp
 }
 
 // 读取帧时间戳 CSV
-std::vector<double> loadFrameTimestamps(const std::string& filePath) {
+std::vector<double> loadFrameTimestamps(const std::string &filePath) {
     std::vector<double> timestamps;
     std::ifstream file(filePath);
     std::string line;
@@ -172,17 +153,39 @@ std::vector<double> loadFrameTimestamps(const std::string& filePath) {
     return timestamps;
 }
 
+std::vector<std::pair<int, int> > mergeCloseIntervals(const std::vector<std::pair<int, int> > &intervals,
+                                                      int max_gap_frames) {
+    std::vector<std::pair<int, int> > merged;
+    if (intervals.empty()) return merged;
+
+    auto current = intervals[0];
+    for (int i = 1; i < intervals.size(); ++i) {
+        const auto &next = intervals[i];
+        if (next.first - current.second <= max_gap_frames) {
+            current.second = next.second; // 间隔太小，合并
+        } else {
+            //current所在区间无法向后融合，保存当前，开始新段
+            merged.push_back(current);
+            current = next;
+        }
+    }
+    merged.push_back(current); // 收尾
+    return merged;
+}
+
 // 写剪辑命令 + 执行 + 写 list.txt
-void clipVideoByIntervals(const std::string& inputVideo,
-                          const std::vector<std::pair<int, int>>& frameIntervals,
-                          const std::vector<double>& timestamps,
-                          const std::string& clipDir,
-                          const std::string& concatListPath,
-                          const std::string& outputVideo) {
+void clipVideoByIntervals(const std::string &inputVideo,
+                          const std::vector<std::pair<int, int> > &frameIntervals,
+                          const std::vector<double> &timestamps,
+                          const std::string &clipDir,
+                          const std::string &concatListPath,
+                          const std::string &outputVideo,
+                          double fps) {
     fs::create_directories(clipDir);
     std::ofstream concatFile(concatListPath);
+    const double epsilon = 0.5 / fps; // 保留半帧的冗余区间
     if (!concatFile.is_open()) {
-        safe_print(PrintMode::ERROR,"无法写入 concat list 文件" );
+        safe_print(PrintMode::ERROR, "无法写入 concat list 文件");
         return;
     }
 
@@ -191,12 +194,12 @@ void clipVideoByIntervals(const std::string& inputVideo,
         int endFrame = frameIntervals[i].second;
 
         if (startFrame >= timestamps.size() || endFrame >= timestamps.size()) {
-            safe_print(PrintMode::ERROR,"非法帧号: "+std::to_string(startFrame)+" 或 "+std::to_string(endFrame) );
+            safe_print(PrintMode::ERROR, "非法帧号: " + std::to_string(startFrame) + " 或 " + std::to_string(endFrame));
             continue;
         }
 
-        double startTime = timestamps[startFrame];
-        double endTime = timestamps[endFrame + 1]; // end_frame 是闭区间
+        double startTime = std::max(0.0, timestamps[startFrame] - epsilon);
+        double endTime = timestamps[endFrame + 1] + epsilon; // +1 保证尾帧包含在内
         double duration = endTime - startTime;
 
         std::ostringstream clipPath;
@@ -208,12 +211,12 @@ void clipVideoByIntervals(const std::string& inputVideo,
         // -y: 覆盖输出文件
         //ffmpeg -ss 12.34 -to 45.67 -i input.mp4 -avoid_negative_ts make_zero -fflags +genpts -reset_timestamps 1 -c copy clip_001.mp4
         cmd << "ffmpeg -y -ss " << std::fixed << std::setprecision(6) << startTime
-            << " -t " << duration
-            << " -i \"" << inputVideo << "\""
-            << " -avoid_negative_ts make_zero -fflags +genpts -reset_timestamps 1"
-            << " -c copy \"" << clipPath.str() << "\"";
+                << " -t " << duration
+                << " -i \"" << inputVideo << "\""
+                << " -avoid_negative_ts make_zero -fflags +genpts -reset_timestamps 1"
+                << " -c copy \"" << clipPath.str() << "\"";
 
-        safe_print(PrintMode::ERROR,"执行剪辑: "+ cmd.str());
+        safe_print(PrintMode::ERROR, "执行剪辑: " + cmd.str());
         std::system(cmd.str().c_str());
 
         // 写入 list.txt 用于 concat
@@ -225,7 +228,7 @@ void clipVideoByIntervals(const std::string& inputVideo,
     // 拼接输出视频
     std::ostringstream concatCmd;
     concatCmd << "ffmpeg -y -f concat -safe 0 -i \"" << concatListPath
-              << "\" -c copy \"" << outputVideo << "\"";
+            << "\" -c copy \"" << outputVideo << "\"";
     std::cout << "执行拼接: " << concatCmd.str() << std::endl;
     std::system(concatCmd.str().c_str());
 }
@@ -284,7 +287,6 @@ int main() {
     // server_thread.join();     // 等待线程结束
 
 
-
     const std::string engine_file_path{"../models/yolov8s.engine"};
     // std::vector<std::string> targetClasses = {"person", "car"}; //（）
     std::vector<std::string> targetClasses = {"car"}; //（）
@@ -303,7 +305,8 @@ int main() {
     std::string timestampCSV = "timestamps.csv";
     std::string clipDir = "clips";
     std::string concatList = "clips/list.txt";
-    std::string outputVideo = "final_output.mp4";
+    // std::string outputVideo = "final_output.mp4";
+    std::string outputVideo = inputVideo.stem().string() + "_output.mp4";
     // 自动生成 timestamps.csv
     if (!generateTimestampsCSV(inputVideo.string(), timestampCSV)) {
         std::cerr << "时间戳提取失败" << std::endl;
@@ -353,9 +356,10 @@ int main() {
 
         std::string videoName = fs::path(inputVideo.string()).filename().string();
         safe_print("有" + std::to_string(totalFrames) + "帧");
-        producer=std::thread(frameProducer, inputVideo.string(), std::ref(queue), std::ref(done), batchSize, videoName,
+        producer = std::thread(frameProducer, inputVideo.string(), std::ref(queue), std::ref(done), batchSize,
+                               videoName,
                                JUMP);
-    }else {
+    } else {
         safe_print("输入路径不是视频文件: " + inputVideo.string());
         return -1;
     }
@@ -406,10 +410,10 @@ int main() {
     }
     // 基于 hasTarget 找出初步区间
     std::vector<std::pair<int, int> > intervals = findTargetIntervals(hasTarget);
-    // 如果目标离开画面不超过1秒，就认为同一段事件。合并间隔小于等于 fps 的区间
-    auto final_intervals = mergeCloseIntervals(intervals, static_cast<int>(fps));
+    // 两段视频间隔不超过2秒（fps帧），就并间区间  增加合并区间的要求间隔以解决微重复片段
+    auto final_intervals = mergeCloseIntervals(intervals, static_cast<int>(2*fps));
     // 剪辑 + 拼接
-    clipVideoByIntervals(inputVideo.string(), final_intervals, timestamps, clipDir, concatList, outputVideo);
+    clipVideoByIntervals(inputVideo.string(), final_intervals, timestamps, clipDir, concatList, outputVideo, fps);
 
     return 0;
 }
