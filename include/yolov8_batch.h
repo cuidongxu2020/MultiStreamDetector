@@ -21,7 +21,7 @@ public:
     explicit YOLOv8(const std::string &engine_file_path, int stream_id = 0);
 
     /**
-     * @brief 析构函数，释放资源
+     * @brief 析构函数，释放资源。cdx cudaDeviceReset();  // 重置整个设备,以避免异常cuda out of memory
      */
     ~YOLOv8();
 
@@ -267,6 +267,8 @@ inline YOLOv8::~YOLOv8() {
     this->context->destroy();
     this->engine->destroy();
     this->runtime->destroy();
+    cudaDeviceReset();  // 可选，重置整个设备（慎用）
+
 #endif
     // 销毁CUDA流
     cudaStreamDestroy(this->stream);

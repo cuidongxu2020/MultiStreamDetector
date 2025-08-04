@@ -83,19 +83,18 @@ public:
 
         std::string timestampCSV = "timestamps.csv";
 
-        // 启动一个线程异步生成timestamps.csv
-        std::future<bool> timestampFuture = std::async(std::launch::async,
+        // 启动一个ffprobe线程异步生成timestamps.csv
+        std::future<bool> timestampFuture = std::async(
+            std::launch::async,
             [this, &inputVideo, &timestampCSV]() {
-                return generateTimestampsCSV(inputVideo.string(), timestampCSV);
+                return generateTimestampsCSV(
+                    inputVideo.string(), timestampCSV);
             });
-
 
 
         std::vector<cv::String> imagePathList;
         std::vector<Object> objs;
         cv::Mat res, image;
-
-
         tbb::concurrent_bounded_queue<Batch> queue; ///  Intel TBB
         queue.set_capacity(1200); // 设置队列容量，有必要
         tbb::concurrent_bounded_queue<ImageSaveItem> saveQueue;
@@ -220,7 +219,7 @@ private:
         return intervals;
     }
 
-
+    // 获取时间戳操作
     bool generateTimestampsCSV(const std::string &videoPath, const std::string &outputCSV) {
         if (!ghc::filesystem::exists(videoPath)) {
             safe_print(PrintMode::ERROR, "输入视频文件不存在:" + videoPath);

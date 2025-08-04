@@ -244,7 +244,7 @@ void workerConsumer(int id,
     safe_print(
         " Worker " + std::to_string(id) + " 处理了 " + std::to_string(inference_count) + " 帧，" + " avg GPU time: " +
         std::to_string(total_gpu_time_ms / inference_count) + " ms/frame");
-    saveDetectionResults(allFrameObjects, resultDir, frameNames, CLASS_NAMES);
+    // saveDetectionResults(allFrameObjects, resultDir, frameNames, CLASS_NAMES);
 }
 
 inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &saveQueue, std::atomic<bool> &writerDone,
@@ -261,8 +261,9 @@ inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &save
         hasTarget[item.frameID] = true; // 标记该类别有目标被检测到
         // 先给图片绘制检测结果
         YOLOv8::draw_objects(item.image, item.objs, CLASS_NAMES, COLORS);
-        // cv::imwrite(item.path, item.image); //使用更高效的图像格式和压缩参数
         cv::imwrite(item.path, item.image, {cv::IMWRITE_JPEG_QUALITY, 90}); // 适度降低质量提高写入速度
+        // cv::imwrite(item.path, item.image);
+
     }
 }
 
