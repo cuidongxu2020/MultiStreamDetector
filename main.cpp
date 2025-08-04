@@ -1,4 +1,4 @@
-#include "SearchVedio.h"
+#include "SearchVideo.h"
 #include <cstdlib>
 
 // #include "crow_all.h"
@@ -57,9 +57,20 @@ int main() {
     // }
     // app.stop();               // 停止 Crow 服务器
     // server_thread.join();     // 等待线程结束
-
-    SearchVedio sv;
-    sv.run();
+    const std::string engine_file_path{"../models/yolov8s.engine"};
+    std::vector<std::string> targetClasses = {"car"}; //（）
+    std::string resultDir = "../output"; //（）
+    fs::path inputVideo = "../data/8.mp4";
+    std::string clipDir = "clips";
+    std::string concatList = "clips/list.txt";
+    std::string outputVideo = inputVideo.stem().string() + "_output.mp4";
+    int batchSize = 4;
+    int inference_Threads = 2; // 启动消费者线程池
+    int writerThreadCount = 1; // 写入线程
+    int JUMP = 3; // 每多少帧处理一次
+    SearchVideo sv;
+    sv.run(engine_file_path, targetClasses, resultDir, inputVideo, clipDir, concatList, outputVideo, batchSize,
+           inference_Threads, writerThreadCount, JUMP);
 
     return 0;
 }

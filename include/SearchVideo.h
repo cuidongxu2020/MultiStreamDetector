@@ -237,140 +237,131 @@ void clipVideoByIntervals(const std::string &inputVideo,
     std::cout << "执行拼接: " << concatCmd.str() << std::endl;
     std::system(concatCmd.str().c_str());
 }
-class SearchVedio {
+
+class SearchVideo {
 public:
-    SearchVedio() = default;
+    SearchVideo() = default;
 
-    int run() {
-        const std::string engine_file_path{"../models/yolov8s.engine"};
-    // std::vector<std::string> targetClasses = {"person", "car"}; //（）
-    std::vector<std::string> targetClasses = {"car"}; //（）
-    std::string resultDir = "../output"; //（）
-    // std::vector<fs::path> videoPathList{
-    //     // "../data/1.mp4",
-    //     // "../data/2.mp4",
-    //     // "../data/3.mp4",
-    //     // "../data/4.mp4",
-    //     // "../data/5.mp4",
-    //     // "../data/6.mp4",
-    //     // "../data/7.mp4",
-    //     ""
-    // };
-    fs::path inputVideo = "../data/8.mp4";
-    std::string timestampCSV = "timestamps.csv";
-    std::string clipDir = "clips";
-    std::string concatList = "clips/list.txt";
-    // std::string outputVideo = "final_output.mp4";
-    std::string outputVideo = inputVideo.stem().string() + "_output.mp4";
-    // 自动生成 timestamps.csv
-    if (!generateTimestampsCSV(inputVideo.string(), timestampCSV)) {
-        std::cerr << "时间戳提取失败" << std::endl;
-        return 1;
-    }
-    // 加载时间戳
-    std::vector<double> timestamps = loadFrameTimestamps(timestampCSV);
+    int run(const std::string engine_file_path,
+            std::vector<std::string> targetClasses,
+            std::string resultDir,
+            fs::path inputVideo,
+            std::string clipDir,
+            std::string concatList,
+            std::string outputVideo,
+            int batchSize,
+            int inference_Threads,
+            int writerThreadCount,
+            int JUMP) {
+        // 每多少帧处理一次
+
+        std::string timestampCSV = "timestamps.csv";
+        // 自动生成 timestamps.csv
+        if (!generateTimestampsCSV(inputVideo.string(), timestampCSV)) {
+            std::cerr << "时间戳提取失败" << std::endl;
+            return 1;
+        }
+        // 加载时间戳
+        std::vector<double> timestamps = loadFrameTimestamps(timestampCSV);
 
 
-    std::vector<cv::String> imagePathList;
-    std::vector<Object> objs;
-    cv::Mat res, image;
-    cv::Size size = cv::Size{640, 640};
-    int batchSize = 4;
-    int inference_Threads = 2; // 启动消费者线程池
-    int writerThreadCount = 1; // 写入线程
-    int JUMP = 3; // 每多少帧处理一次
-
-    tbb::concurrent_bounded_queue<Batch> queue; ///  Intel TBB
-    queue.set_capacity(1200); // 设置队列容量，有必要
-    tbb::concurrent_bounded_queue<ImageSaveItem> saveQueue;
-    std::atomic<bool> writerDone(false);
-    std::atomic<bool> done{false};
-    std::atomic<int> frameCounter{0};
-    cv::Size inputSize{640, 640};
-    double fps;
-    int totalFrames = 0;
-
-    std::cout << "只检测以下类别: ";
-    for (const auto &cls: targetClasses)
-        std::cout << cls << " ";
-
-    // 准备输出目录
-    if (fs::exists(resultDir)) {
-        for (const auto &entry: fs::directory_iterator(resultDir))
-            fs::remove_all(entry.path());
-    } else fs::create_directories(resultDir);
+        std::vector<cv::String> imagePathList;
+        std::vector<Object> objs;
+        cv::Mat res, image;
 
 
-    auto start = std::chrono::system_clock::now();
-    // 启动生产者线程
-    std::thread producer;
-    fps = cv::VideoCapture(inputVideo.string()).get(cv::CAP_PROP_FPS);
-    if (isVideo(inputVideo)) {
-        cv::VideoCapture cap(inputVideo.string());
-        totalFrames += static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+        tbb::concurrent_bounded_queue<Batch> queue; ///  Intel TBB
+        queue.set_capacity(1200); // 设置队列容量，有必要
+        tbb::concurrent_bounded_queue<ImageSaveItem> saveQueue;
+        std::atomic<bool> writerDone(false);
+        std::atomic<bool> done{false};
+        std::atomic<int> frameCounter{0};
+        cv::Size inputSize{640, 640};
+        double fps;
+        int totalFrames = 0;
 
-        std::string videoName = fs::path(inputVideo.string()).filename().string();
-        safe_print("有" + std::to_string(totalFrames) + "帧");
-        producer = std::thread(frameProducer, inputVideo.string(), std::ref(queue), std::ref(done), batchSize,
-                               videoName,
-                               JUMP);
-    } else {
-        safe_print("输入路径不是视频文件: " + inputVideo.string());
-        return -1;
-    }
+        std::cout << "只检测以下类别: ";
+        for (const auto &cls: targetClasses)
+            std::cout << cls << " ";
 
-    // int numThreads = static_cast<int>(std::thread::hardware_concurrency()) - 1;
-    std::vector<std::thread> workers;
-    for (int id = 1; id <= inference_Threads; ++id)
-        // workers.push_back(std::thread(workerConsumer, id, ...));
-        workers.emplace_back(workerConsumer, id,
-                             std::ref(engine_file_path), std::ref(queue), std::ref(done),
-                             std::ref(frameCounter), inputSize, resultDir,
-                             std::ref(CLASS_NAMES), std::ref(targetClasses), std::ref(saveQueue));
-
-    std::vector hasTarget(totalFrames + JUMP * 2, false); // hasTarget[i] 表示第 i 帧是否包含车
-    std::vector<std::thread> writerThreads;
-    for (int i = 0; i < writerThreadCount; ++i)
-        writerThreads.emplace_back(imageWriterThread, std::ref(saveQueue), std::ref(writerDone),
-                                   std::ref(CLASS_NAMES), std::ref(COLORS), std::ref(hasTarget));
-
-    while (!done || frameCounter.load() * JUMP < totalFrames) {
-        // 主线程显示进度
-        safe_print(PrintMode::INFO, "\r已处理: " + std::to_string(frameCounter.load()) + " 帧", true);
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    calculate_time("inference cost", start, std::chrono::system_clock::now());
-
-    producer.join(); // 确保生产者线程完成
-    safe_print("读取视频线程完成...");
-    for (auto &w: workers)
-        w.join();
-    safe_print("推理完成...，等待图像写入线程完成...");
-
-    writerDone = true; // 设置writerDone标志，通知写入线程可以退出
-    for (auto &w: writerThreads)
-        w.join();
-    safe_print("image write线程完成");
-
-    auto end = std::chrono::system_clock::now();
-    safe_print("处理完成，总共处理帧数: " + std::to_string(frameCounter.load()) + " 帧");
-    calculate_time("all time cost", start, end);
+        // 准备输出目录
+        if (fs::exists(resultDir)) {
+            for (const auto &entry: fs::directory_iterator(resultDir))
+                fs::remove_all(entry.path());
+        } else fs::create_directories(resultDir);
 
 
-    // 填补未检测帧的状态
-    for (int i = 1; i < hasTarget.size(); ++i) {
-        if (i % JUMP != 0)
-            hasTarget[i] = hasTarget[i - 1]; // 如果不是每JUMP帧,则继承前一帧的状态
-    }
-    // 基于 hasTarget 找出初步区间
-    std::vector<std::pair<int, int> > intervals = findTargetIntervals(hasTarget);
-    // 两段视频间隔不超过2秒（fps帧），就并间区间
-    auto final_intervals = mergeCloseIntervals(intervals, static_cast<int>(2*fps));
-    // 剪辑 + 拼接
-    clipVideoByIntervals(inputVideo.string(), final_intervals, timestamps, clipDir, concatList, outputVideo, fps);
+        auto start = std::chrono::system_clock::now();
+        // 启动生产者线程
+        std::thread producer;
+        fps = cv::VideoCapture(inputVideo.string()).get(cv::CAP_PROP_FPS);
+        if (isVideo(inputVideo)) {
+            cv::VideoCapture cap(inputVideo.string());
+            totalFrames += static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+
+            std::string videoName = fs::path(inputVideo.string()).filename().string();
+            safe_print("有" + std::to_string(totalFrames) + "帧");
+            producer = std::thread(frameProducer, inputVideo.string(), std::ref(queue), std::ref(done), batchSize,
+                                   videoName,
+                                   JUMP);
+        } else {
+            safe_print("输入路径不是视频文件: " + inputVideo.string());
+            return -1;
+        }
+
+        // int numThreads = static_cast<int>(std::thread::hardware_concurrency()) - 1;
+        std::vector<std::thread> workers;
+        for (int id = 1; id <= inference_Threads; ++id)
+            // workers.push_back(std::thread(workerConsumer, id, ...));
+            workers.emplace_back(workerConsumer, id,
+                                 std::ref(engine_file_path), std::ref(queue), std::ref(done),
+                                 std::ref(frameCounter), inputSize, resultDir,
+                                 std::ref(CLASS_NAMES), std::ref(targetClasses), std::ref(saveQueue));
+
+        std::vector hasTarget(totalFrames + JUMP * 2, false); // hasTarget[i] 表示第 i 帧是否包含车
+        std::vector<std::thread> writerThreads;
+        for (int i = 0; i < writerThreadCount; ++i)
+            writerThreads.emplace_back(imageWriterThread, std::ref(saveQueue), std::ref(writerDone),
+                                       std::ref(CLASS_NAMES), std::ref(COLORS), std::ref(hasTarget));
+
+        while (!done || frameCounter.load() * JUMP < totalFrames) {
+            // 主线程显示进度
+            safe_print(PrintMode::INFO, "\r已处理: " + std::to_string(frameCounter.load()) + " 帧", true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        calculate_time("inference cost", start, std::chrono::system_clock::now());
+
+        producer.join(); // 确保生产者线程完成
+        safe_print("读取视频线程完成...");
+        for (auto &w: workers)
+            w.join();
+        safe_print("推理完成...，等待图像写入线程完成...");
+
+        writerDone = true; // 设置writerDone标志，通知写入线程可以退出
+        for (auto &w: writerThreads)
+            w.join();
+        safe_print("image write线程完成");
+
+        auto end = std::chrono::system_clock::now();
+        safe_print("处理完成，总共处理帧数: " + std::to_string(frameCounter.load()) + " 帧");
+        calculate_time("all time cost", start, end);
+
+
+        // 填补未检测帧的状态
+        for (int i = 1; i < hasTarget.size(); ++i) {
+            if (i % JUMP != 0)
+                hasTarget[i] = hasTarget[i - 1]; // 如果不是每JUMP帧,则继承前一帧的状态
+        }
+        // 基于 hasTarget 找出初步区间
+        std::vector<std::pair<int, int> > intervals = findTargetIntervals(hasTarget);
+        // 两段视频间隔不超过2秒（fps帧），就并间区间
+        auto final_intervals = mergeCloseIntervals(intervals, static_cast<int>(2 * fps));
+        // 剪辑 + 拼接
+        clipVideoByIntervals(inputVideo.string(), final_intervals, timestamps, clipDir, concatList, outputVideo, fps);
 
         return 0;
     }
+
     // 添加其他成员函数和变量
     // 例如：处理视频、检测目标等
 };
