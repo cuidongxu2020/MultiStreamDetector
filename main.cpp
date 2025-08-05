@@ -81,7 +81,7 @@ int main() {
                 std::string resultDir = "../output";
                 std::string clipDir = "clips";
                 std::string concatList = "clips/list.txt";
-                std::string outputVideo = flag + "_output.mp4";
+                std::string outputVideo = flag + "_finished.mp4";
                 int batchSize = 4;
                 int inference_Threads = 2;
                 int writerThreadCount = 1;
@@ -107,16 +107,28 @@ int main() {
         });
         task_thread.detach(); // 分离线程，让它在后台运行，完成后会自动释放资源
 
-        return crow::response{ flag};
+        return crow::response{flag};
     });
 
     // 返回结果 路由 传来flag返回对应的结果视频
     CROW_ROUTE(app, "/result")([](const crow::request &req) {
         auto flag = req.url_params.get("flag");
-        std::ifstream in(std::string(flag) + "_output.mp4", std::ios::binary);
+
+        std::string filename = std::string(flag) + "_finished.mp4";
+        std::ifstream file(filename, std::ios::binary);
+        if (!file.is_open()) {
+            return crow::response(404, "File not found");
+        }
+
+        crow::response res;
+        res.code = 200;
+        res.set_header("Content-Type", "video/mp4");
+        res.set_header("Content-Disposition", "attachment; filename=\"" + filename + "\"");
+
         std::ostringstream sstr;
-        sstr << in.rdbuf();
-        return crow::response(sstr.str());
+        sstr << file.rdbuf();
+        res.body = sstr.str();
+        return res;
     });
 
     // 添加状态查询接口
@@ -169,7 +181,7 @@ int main() {
     // fs::path inputVideo = "../data/8.mp4";
     // std::string clipDir = "clips";
     // std::string concatList = "clips/list.txt";
-    // std::string outputVideo = inputVideo.stem().string() + "_output.mp4";
+    // std::string outputVideo = inputVideo.stem().string() + "_finished.mp4";
     // int batchSize = 4;
     // int inference_Threads = 2; // 启动消费者线程池
     // int writerThreadCount = 1; // 写入线程

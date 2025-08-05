@@ -260,10 +260,9 @@ inline void imageWriterThread(tbb::concurrent_bounded_queue<ImageSaveItem> &save
         }
         hasTarget[item.frameID] = true; // 标记该类别有目标被检测到
         // 先给图片绘制检测结果
-        YOLOv8::draw_objects(item.image, item.objs, CLASS_NAMES, COLORS);
-        cv::imwrite(item.path, item.image, {cv::IMWRITE_JPEG_QUALITY, 90}); // 适度降低质量提高写入速度
+        // YOLOv8::draw_objects(item.image, item.objs, CLASS_NAMES, COLORS);
+        // cv::imwrite(item.path, item.image, {cv::IMWRITE_JPEG_QUALITY, 90}); // 适度降低质量提高写入速度
         // cv::imwrite(item.path, item.image);
-
     }
 }
 

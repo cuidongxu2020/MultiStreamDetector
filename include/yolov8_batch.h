@@ -11,6 +11,8 @@ using namespace det;
  *
  * 该类封装了YOLOv8模型的推理过程，包括模型加载、预处理、推理和后处理等功能。
  * 支持从TensorRT引擎文件加载模型，并进行实时目标检测。
+*  this->context = this->engine->createExecutionContext();
+ 实例独立上下文和非阻塞流，操作异步执行，在应用层面实现并行推理
  */
 class YOLOv8 {
 public:
@@ -148,7 +150,7 @@ private:
 //     }
 // }
 
-inline YOLOv8::YOLOv8(const std::string &engine_file_path,int stream_id) {
+inline YOLOv8::YOLOv8(const std::string &engine_file_path, int stream_id) {
     // 打开TensorRT引擎文件
     std::ifstream file(engine_file_path, std::ios::binary);
     //assert 是 C++ 中的断言宏，用于在调试时检查某个条件是否为真。
@@ -267,19 +269,27 @@ inline YOLOv8::~YOLOv8() {
     this->context->destroy();
     this->engine->destroy();
     this->runtime->destroy();
-    cudaDeviceReset();  // 可选，重置整个设备（慎用）
 
 #endif
     // 销毁CUDA流
     cudaStreamDestroy(this->stream);
     // 释放所有设备(GPU)内存
     for (auto &ptr: this->device_ptrs) {
-        CHECK(cudaFree(ptr));
+        // CHECK(cudaFree(ptr));
+        if (ptr) {
+            CHECK(cudaFree(ptr));
+            ptr = nullptr;
+        }
     }
     // 释放所有主机内存
     for (auto &ptr: this->host_ptrs) {
-        CHECK(cudaFreeHost(ptr));
+        // CHECK(cudaFreeHost(ptr));
+        if (ptr) {
+            CHECK(cudaFreeHost(ptr));
+            ptr = nullptr; // 防止二次释放
+        }
     }
+    // cudaDeviceReset(); // 可选，重置整个设备（慎用）
 }
 
 inline void YOLOv8::make_pipe(bool warmup) {
