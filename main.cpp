@@ -185,8 +185,18 @@ int main() {
         std::vector<std::string> selectedClasses;
         std::string flag, fileData, incomingFileName;
         parseMultipart(req.body, boundary, flag, selectedClasses, fileData, incomingFileName);
-        if (flag.empty() || fileData.empty())
+        if (flag.empty())
             return crow::response(400, "Missing flag or file");
+        if (fileData.empty()) {
+            // 如果没有文件数据，直接利用缓存视频
+            std::ifstream in(flag + ".mp4", std::ios::binary);
+            if (!in)
+                return crow::response(400, "本地视频文件不存在: " + flag);
+            std::ostringstream sstr;
+            sstr << in.rdbuf();
+            fileData = sstr.str();
+            in.close();
+        }
         // 保存文件
         std::string inputVideo = flag + ".mp4";
         std::ofstream out(inputVideo, std::ios::binary);
@@ -272,6 +282,9 @@ int main() {
         std::ostringstream sstr;
         sstr << file.rdbuf();
         res.body = sstr.str();
+        file.close(); // 关闭文件流
+        std::remove(filename.c_str()); // std::remove 删除视频文件
+        std::cout << "File " << filename << " has been sent and deleted" << std::endl;
         return res;
     });
 
@@ -290,7 +303,7 @@ int main() {
         }
 
         const auto &task = it->second;
-        crow::json::wvalue result;
+        crow::json::wvalue result; // 返回JSON格式响应，包含任务的状态信息（flag, status, result_path, duration_seconds）
         result["flag"] = flag;
         result["status"] = task.status;
         result["result_path"] = task.result_path;
@@ -302,7 +315,7 @@ int main() {
             end_time - task.start_time).count();
         result["duration_seconds"] = static_cast<int>(duration);
 
-        return crow::response(result);
+        return crow::response(result); //Crow框架会自动将其序列化为JSON字符串，并设置适当的 Content-Type 头
     });
 
     // 在子线程中运行 Crow，主线程负责监控是否退出
