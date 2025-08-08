@@ -120,31 +120,13 @@ static void parseMultipart(const std::string &body, const std::string &boundary,
 
         pos = nextBoundary;
     }
-
-    // 如果只有一个 selectedClasses 字段且看起来是 JSON 数组，解析它
+    //前端用的是数组字符串，需要解析，实际上传时连同中括号会变成一个字符串
     if (selectedClasses.size() == 1) {
         std::string s = selectedClasses[0];
         std::string t = trim(s);
         if (!t.empty() && t.front() == '[' && t.back() == ']') {
             auto parsed = parseJsonLikeArray(t);
-            if (!parsed.empty()) {
-                selectedClasses = parsed;
-            } else {
-                // 如果 JSON 解析失败但含逗号，则用逗号拆分（宽容处理）
-                selectedClasses.clear();
-                size_t start = 0;
-                while (start < t.size()) {
-                    size_t comma = t.find(',', start);
-                    if (comma == std::string::npos) comma = t.size();
-                    std::string token = t.substr(start, comma - start);
-                    // 去掉可能的引号和空白
-                    token = trim(token);
-                    if (!token.empty() && token.front() == '"' && token.back() == '"')
-                        token = token.substr(1, token.size() - 2);
-                    if (!token.empty()) selectedClasses.push_back(token);
-                    start = comma + 1;
-                }
-            }
+            selectedClasses = parsed; // 如果解析成功，替换 selectedClasses
         }
     }
 }
@@ -171,6 +153,9 @@ int main() {
         auto key = req.url_params.get("key");
         if (key && std::string(key) == "8083") {
             should_exit = true;
+            //删除目录下的所有.mp4文件
+            std::string cmd = "rm -f *.mp4";
+            std::system(cmd.c_str());
             return crow::response(200, "Server is shutting down...");
         }
         return crow::response(403, "Invalid key.");
@@ -204,15 +189,14 @@ int main() {
         out.close();
 
         // std::string flag = req.url_params.get("flag");
-
         // std::string inputVideo = flag + ".mp4";
         // std::ofstream out(inputVideo, std::ios::binary);
         // //body直接写入文件
         // out.write(req.body.c_str(), static_cast<std::streamsize>(req.body.size()));
         // out.close();
 
-        // 记录任务状态
         {
+            // 记录任务状态
             std::lock_guard<std::mutex> lock(tasks_mutex);
             tasks[flag] = {
                 "pending",
@@ -221,7 +205,6 @@ int main() {
                 std::chrono::system_clock::time_point()
             };
         }
-
         // 启动处理任务
         std::thread task_thread([flag, selectedClasses,inputVideo]() {
             try {
@@ -242,13 +225,18 @@ int main() {
                 int JUMP = 3;
 
                 SearchVideo sv;
-                sv.run(engine_file_path, selectedClasses, resultDir, inputVideo, clipDir,
-                       concatList, outputVideo, batchSize, inference_Threads,
-                       writerThreadCount, JUMP);
+                int ret = sv.run(engine_file_path, selectedClasses, resultDir, inputVideo, clipDir,
+                                 concatList, outputVideo, batchSize, inference_Threads,
+                                 writerThreadCount, JUMP);
 
                 // 更新任务状态
                 std::lock_guard<std::mutex> lock(tasks_mutex);
                 tasks[flag].status = "completed";
+                if (ret == 0) {
+                    tasks[flag].status = "completed";
+                } else {
+                    tasks[flag].status = "failed";
+                }
                 tasks[flag].result_path = outputVideo;
                 tasks[flag].end_time = std::chrono::system_clock::now();
                 std::cout << "Task " << flag << " completed" << std::endl;

@@ -766,7 +766,8 @@ inline void YOLOv8::filterObjectsByClass(std::vector<Object> &objects) {
     objects.erase(it, objects.end());
 }
 
-inline void YOLOv8::filterObjectsByClassBatch(std::vector<std::vector<Object> > &batch_objects) {
+inline void YOLOv8::
+filterObjectsByClassBatch(std::vector<std::vector<Object> > &batch_objects) {
     for (auto &objects: batch_objects) {
         filterObjectsByClass(objects);
     }
