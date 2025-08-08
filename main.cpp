@@ -19,6 +19,136 @@ struct Task {
     std::chrono::system_clock::time_point end_time; // 结束时间
 };
 
+static std::string trim(const std::string &s) {
+    size_t a = 0;
+    while (a < s.size() && std::isspace((unsigned char) s[a])) ++a;
+    if (a == s.size()) return "";
+    size_t b = s.size() - 1;
+    while (b > a && std::isspace((unsigned char) s[b])) --b;
+    return s.substr(a, b - a + 1);
+}
+
+static std::vector<std::string> parseJsonLikeArray(const std::string &s) {
+    // 仅支持简单的 ["a","b"] 风格，忽略转义等复杂情况
+    std::vector<std::string> out;
+    std::string cur;
+    bool inQuotes = false;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (c == '"') {
+            if (inQuotes) {
+                out.push_back(cur);
+                cur.clear();
+            }
+            inQuotes = !inQuotes;
+        } else if (inQuotes) {
+            cur.push_back(c);
+        }
+    }
+    return out;
+}
+
+//从HTTP请求的 Content-Type 头部中提取"boundary"边界参数分隔符，后续分割不同的表单项
+static std::string getBoundary(const std::string &contentType) {
+    // （处理 multipart/form-data 类型的请求）
+    const std::string key = "boundary="; //定义要搜索的关键词 "boundary="
+    size_t pos = contentType.find(key);
+    if (pos == std::string::npos) return "";
+    std::string b = contentType.substr(pos + key.size()); //从 "boundary=" 后面的位置开始截取字符串，获取边界值
+    // 有些浏览器会带引号 boundary="----WebKit..."
+    if (!b.empty() && b.front() == '"' && b.back() == '"')
+        b = b.substr(1, b.size() - 2);
+    return "--" + b; // 寻找时使用前缀 "--"，因为在 multipart 消息中，边界标记行总是以 "--" 开头，以这种形式分隔：--[boundary]
+    //boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"，返回值会是 "------WebKitFormBoundary7MA4YWxkTrZu0gW"
+}
+
+// 解析 multipart/form-data 格式的请求体，提取 flag、selectedClasses 和文件数据
+static void parseMultipart(const std::string &body, const std::string &boundary,
+                           std::string &flag, std::vector<std::string> &selectedClasses,
+                           std::string &fileData, std::string &fileNameOut) {
+    size_t pos = 0;
+    while (true) {
+        //遍历整个 body，这是 multipart/form-data 格式解析的必然要求
+        pos = body.find(boundary, pos);
+        if (pos == std::string::npos) break;
+        pos += boundary.size();
+
+        // 检查结束边界 "--"
+        if (pos + 2 <= body.size() && body.substr(pos, 2) == "--") break;
+        if (pos + 2 <= body.size() && body.substr(pos, 2) == "\r\n") pos += 2;
+
+        // header 与 数据之间以 "\r\n\r\n" 分隔
+        size_t headerEnd = body.find("\r\n\r\n", pos);
+        if (headerEnd == std::string::npos) break;
+        std::string header = body.substr(pos, headerEnd - pos);
+        size_t dataStart = headerEnd + 4;
+
+        // 下一个 boundary 为数据结束位置
+        size_t nextBoundary = body.find(boundary, dataStart);
+        if (nextBoundary == std::string::npos) break;
+        size_t dataEnd = nextBoundary;
+        // 去掉数据尾部可能的 CRLF
+        if (dataEnd >= 2 && body.substr(dataEnd - 2, 2) == "\r\n") dataEnd -= 2;
+
+        std::string data = body.substr(dataStart, dataEnd - dataStart);
+
+        // 解析 header 中的 name 和 filename
+        std::string name;
+        std::string filename;
+        size_t namePos = header.find("name=\"");
+        if (namePos != std::string::npos) {
+            size_t ns = namePos + 6;
+            size_t ne = header.find('"', ns);
+            if (ne != std::string::npos) name = header.substr(ns, ne - ns);
+        }
+        size_t filePos = header.find("filename=\"");
+        if (filePos != std::string::npos) {
+            size_t fs = filePos + 10;
+            size_t fe = header.find('"', fs);
+            if (fe != std::string::npos) filename = header.substr(fs, fe - fs);
+        }
+
+        if (!filename.empty()) {
+            fileData = data;
+            fileNameOut = filename;
+        } else {
+            if (name == "flag") flag = trim(data);
+            else if (name == "selectedClasses") {
+                selectedClasses.push_back(trim(data));
+            }
+        }
+
+        pos = nextBoundary;
+    }
+
+    // 如果只有一个 selectedClasses 字段且看起来是 JSON 数组，解析它
+    if (selectedClasses.size() == 1) {
+        std::string s = selectedClasses[0];
+        std::string t = trim(s);
+        if (!t.empty() && t.front() == '[' && t.back() == ']') {
+            auto parsed = parseJsonLikeArray(t);
+            if (!parsed.empty()) {
+                selectedClasses = parsed;
+            } else {
+                // 如果 JSON 解析失败但含逗号，则用逗号拆分（宽容处理）
+                selectedClasses.clear();
+                size_t start = 0;
+                while (start < t.size()) {
+                    size_t comma = t.find(',', start);
+                    if (comma == std::string::npos) comma = t.size();
+                    std::string token = t.substr(start, comma - start);
+                    // 去掉可能的引号和空白
+                    token = trim(token);
+                    if (!token.empty() && token.front() == '"' && token.back() == '"')
+                        token = token.substr(1, token.size() - 2);
+                    if (!token.empty()) selectedClasses.push_back(token);
+                    start = comma + 1;
+                }
+            }
+        }
+    }
+}
+
 // 全局变量用于任务管理
 std::mutex tasks_mutex;
 std::map<std::string, Task> tasks;
@@ -36,7 +166,6 @@ int main() {
         // return crow::response(200,x);
     });
 
-    // 退出路由
     CROW_ROUTE(app, "/exit")
     ([](const crow::request &req) {
         auto key = req.url_params.get("key");
@@ -47,14 +176,30 @@ int main() {
         return crow::response(403, "Invalid key.");
     });
 
-
+    // 接收视频文件、flag、selectedClasses
     CROW_ROUTE(app, "/receive").methods("POST"_method)([](const crow::request &req) {
-        std::string flag = req.url_params.get("flag");
-
+        std::string contentType = req.get_header_value("Content-Type");
+        std::string boundary = getBoundary(contentType);
+        if (boundary.empty())
+            return crow::response(400, "No boundary found");
+        std::vector<std::string> selectedClasses;
+        std::string flag, fileData, incomingFileName;
+        parseMultipart(req.body, boundary, flag, selectedClasses, fileData, incomingFileName);
+        if (flag.empty() || fileData.empty())
+            return crow::response(400, "Missing flag or file");
+        // 保存文件
         std::string inputVideo = flag + ".mp4";
         std::ofstream out(inputVideo, std::ios::binary);
-        out.write(req.body.c_str(), static_cast<std::streamsize>(req.body.size()));
+        out.write(fileData.c_str(), static_cast<std::streamsize>(fileData.size()));
         out.close();
+
+        // std::string flag = req.url_params.get("flag");
+
+        // std::string inputVideo = flag + ".mp4";
+        // std::ofstream out(inputVideo, std::ios::binary);
+        // //body直接写入文件
+        // out.write(req.body.c_str(), static_cast<std::streamsize>(req.body.size()));
+        // out.close();
 
         // 记录任务状态
         {
@@ -68,16 +213,15 @@ int main() {
         }
 
         // 启动处理任务
-        std::thread task_thread([flag, inputVideo]() {
+        std::thread task_thread([flag, selectedClasses,inputVideo]() {
             try {
                 {
                     std::lock_guard<std::mutex> lock(tasks_mutex);
                     tasks[flag].status = "processing";
                 }
-
                 // 创建并启动 SearchVideo 任务
                 const std::string engine_file_path{"../models/yolov8s.engine"};
-                std::vector<std::string> targetClasses = {"car"};
+                // std::vector<std::string> targetClasses = {"car"};
                 std::string resultDir = "../output";
                 std::string clipDir = "clips";
                 std::string concatList = "clips/list.txt";
@@ -88,7 +232,7 @@ int main() {
                 int JUMP = 3;
 
                 SearchVideo sv;
-                sv.run(engine_file_path, targetClasses, resultDir, inputVideo, clipDir,
+                sv.run(engine_file_path, selectedClasses, resultDir, inputVideo, clipDir,
                        concatList, outputVideo, batchSize, inference_Threads,
                        writerThreadCount, JUMP);
 
