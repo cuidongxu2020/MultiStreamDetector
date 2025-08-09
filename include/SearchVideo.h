@@ -197,7 +197,12 @@ public:
         return 0;
     }
 
+    std::vector<std::string> getAnalysisResults() {
+        return analysisResults;
+    }
+
 private:
+    std::vector<std::string> analysisResults; // 分析结果(截取的时间区间）
     // 返回intervals 闭区间 [start, end]
     std::vector<std::pair<int, int> > findTargetIntervals(const std::vector<bool> &hasTarget) {
         std::vector<std::pair<int, int> > intervals;
@@ -308,6 +313,7 @@ private:
 
             double startTime = std::max(0.0, timestamps[startFrame]);
             double endTime = timestamps[endFrame];
+            analysisResults.push_back(std::to_string(startTime) + "-" + std::to_string(endTime));
             double duration = endTime - startTime;
 
             std::ostringstream clipPath;

@@ -136,6 +136,8 @@ std::mutex tasks_mutex;
 std::map<std::string, Task> tasks;
 
 std::atomic<bool> should_exit{false};
+std::map<std::string, std::vector<std::string> > analysisResults; //<guid, analysisResults>
+
 
 int main() {
     crow::SimpleApp app;
@@ -228,6 +230,7 @@ int main() {
                 int ret = sv.run(engine_file_path, selectedClasses, resultDir, inputVideo, clipDir,
                                  concatList, outputVideo, batchSize, inference_Threads,
                                  writerThreadCount, JUMP);
+                analysisResults[flag] = sv.getAnalysisResults();
 
                 // 更新任务状态
                 std::lock_guard<std::mutex> lock(tasks_mutex);
@@ -252,7 +255,7 @@ int main() {
         return crow::response{flag};
     });
 
-    // 返回结果 路由 传来flag返回对应的结果视频
+    // 返回结果 传来flag，返回对应的结果视频
     CROW_ROUTE(app, "/result")([](const crow::request &req) {
         auto flag = req.url_params.get("flag");
 
@@ -276,7 +279,7 @@ int main() {
         return res;
     });
 
-    // 添加状态查询接口
+    // 状态查询接口
     CROW_ROUTE(app, "/task_status")([](const crow::request &req) {
         auto flag_ptr = req.url_params.get("flag");
         if (flag_ptr == nullptr) {
@@ -304,6 +307,14 @@ int main() {
         result["duration_seconds"] = static_cast<int>(duration);
 
         return crow::response(result); //Crow框架会自动将其序列化为JSON字符串，并设置适当的 Content-Type 头
+    });
+
+    CROW_ROUTE(app, "/analysis")([](const crow::request &req) {
+        const std::string flag = req.url_params.get("flag");
+        crow::json::wvalue result = crow::json::wvalue::list();
+        for (size_t i = 0; i < analysisResults[flag].size(); i++)
+            result[i] = analysisResults[flag][i]; //analysisResults字符串vector
+        return crow::response(result);
     });
 
     // 在子线程中运行 Crow，主线程负责监控是否退出
